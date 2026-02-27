@@ -1,0 +1,12 @@
+[Unit]
+Description=Geo-Blocking IPset Loader
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/geo-block --ban --country "BR,RU,CN"
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

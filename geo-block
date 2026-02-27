@@ -1,0 +1,118 @@
+#!/bin/bash
+
+# Configuration
+ACTION="ban" 
+COUNTRIES_INPUT=""
+SET_PREFIX="geo-block-"
+
+# Parse arguments
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --ban)   ACTION="ban"; shift ;;
+    --unban) ACTION="unban"; shift ;;
+    --stats) ACTION="stats"; shift ;;
+    --help|-h) ACTION="help"; shift ;;
+    -*)      echo "❌ Error: Unknown parameter $1"; exit 1 ;;
+    *)       COUNTRIES_INPUT="${1,,}"; shift ;; 
+  esac
+done
+
+# --- FUNCTIONS ---
+
+show_help() {
+    echo "📖 Geoblock Tool Usage:"
+    echo "  geoblock [ISO,ISO,...]  -> Blocks countries (Default)"
+    echo "  geoblock --unban [ISO]  -> Unblocks countries"
+    echo "  geoblock --stats        -> Shows blocked countries & IP count"
+    echo "  geoblock --help         -> Shows this help"
+    echo ""
+    echo "Examples: sudo geoblock cn,ru | sudo geoblock --unban br"
+}
+
+show_stats() {
+    echo "📊 Geo-Block Statistics:"
+    echo "------------------------"
+    local sets=$(ipset -n list | grep "^${SET_PREFIX}")
+    
+    if [[ -z "$sets" ]]; then
+        echo "No active geo-block sets found."
+        return
+    fi
+
+    for set in $sets; do
+        local count=$(ipset list "$set" | grep "Number of entries" | cut -d: -f2 | xargs)
+        local country_code=${set#$SET_PREFIX}
+        echo "📍 ${country_code^^}: $count subnets blocked"
+    done
+}
+
+# --- MAIN LOGIC ---
+
+if [[ "$ACTION" == "help" ]]; then
+    show_help
+    exit 0
+fi
+
+if [[ "$ACTION" == "stats" ]]; then
+    show_stats
+    exit 0
+fi
+
+# Validate input for ban/unban
+if [[ -z "$COUNTRIES_INPUT" ]]; then
+    echo "❌ Error: Please specify at least one country (e.g., cn or cn,ru)."
+    show_help
+    exit 1
+fi
+
+# Split comma separated countries
+IFS=',' read -ra COUNTRIES <<< "$COUNTRIES_INPUT"
+
+for COUNTRY in "${COUNTRIES[@]}"; do
+    SET_NAME="${SET_PREFIX}${COUNTRY}"
+
+    if [[ "$ACTION" == "ban" ]]; then
+        echo "🌐 Fetching and blocking ${COUNTRY^^}..."
+        IP_DATA=$(curl -s "https://www.ipdeny.com/ipblocks/data/countries/${COUNTRY}.zone")
+        
+        if [[ -z "$IP_DATA" ]]; then
+            echo "❌ Error: No data for ${COUNTRY^^}."
+            continue
+        fi
+
+        # Bulk restore
+        {
+            echo "create $SET_NAME hash:net -quiet"
+            echo "flush $SET_NAME"
+            for ip in $IP_DATA; do
+                echo "add $SET_NAME $ip"
+            done
+        } | ipset restore
+
+        # iptables hooks
+        # INPUT (Host)
+        iptables -C INPUT -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null || iptables -I INPUT 1 -m set --match-set "$SET_NAME" src -j DROP
+        
+        # FORWARD (Traffic passing through)
+        iptables -C FORWARD -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null || iptables -I FORWARD 1 -m set --match-set "$SET_NAME" src -j DROP
+
+        # DOCKER-USER (Docker bypass protection)
+        if iptables -L DOCKER-USER -n >/dev/null 2>&1; then
+            iptables -C DOCKER-USER -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null || iptables -I DOCKER-USER 1 -m set --match-set "$SET_NAME" src -j DROP
+        fi
+
+        echo "✅ ${COUNTRY^^} is now blocked (Input, Forward & Docker)."
+
+    elif [[ "$ACTION" == "unban" ]]; then
+        echo "🔓 Removing block for ${COUNTRY^^}..."
+        iptables -D INPUT -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null
+        iptables -D FORWARD -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null
+        
+        if iptables -L DOCKER-USER -n >/dev/null 2>&1; then
+            iptables -D DOCKER-USER -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null
+        fi
+
+        ipset destroy "$SET_NAME" 2>/dev/null
+        echo "✅ Block for ${COUNTRY^^} removed."
+    fi
+done
