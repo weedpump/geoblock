@@ -1,9 +1,0 @@
-[Unit]
-Description=Weekly Refresh of Geo-Block IPsets
-
-[Timer]
-OnCalendar=weekly
-Persistent=true
-
-[Install]
-WantedBy=timers.target

@@ -1,0 +1,173 @@
+#!/bin/bash
+
+# Configuration
+ACTION="ban" 
+COUNTRIES_INPUT=""
+SET_PREFIX="geoblock-"
+
+# ntfy Configuration
+NTFY_URL="https://ntfy.kneidl-home.de/geoblock"
+NTFY_TOKEN="tk_l0wd36t407vtw785q49wleqxk908x"
+FROM=$(hostname -s)
+
+# Parse arguments
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --ban)   ACTION="ban"; shift ;;
+    --unban) ACTION="unban"; shift ;;
+    --stats) ACTION="stats"; shift ;;
+    --reset) ACTION="reset"; shift ;;
+    --ntfy)  ACTION="ntfy"; shift ;;
+    --help|-h) ACTION="help"; shift ;;
+    -*)      echo "❌ Error: Unknown parameter $1"; exit 1 ;;
+    *)       COUNTRIES_INPUT="${1,,}"; shift ;;
+  esac
+done
+
+# --- FUNCTIONS ---
+
+show_help() {
+    echo "📖 Geoblock Tool Usage:"
+    echo "  geoblock [ISO,ISO,...]  -> Blocks countries (Default)"
+    echo "  geoblock --unban [ISO]  -> Unblocks countries"
+    echo "  geoblock --stats        -> Shows blocked countries, IP count & traffic (sorted)"
+    echo "  geoblock --reset        -> Resets traffic counters"
+    echo "  geoblock --ntfy         -> Sends current stats to ntfy"
+    echo "  geoblock --help         -> Shows this help"
+    echo ""
+    echo "Examples: sudo geoblock cn,ru | sudo geoblock --unban br"
+}
+
+show_stats() {
+    echo "📊 geoblock Statistics (Sorted by Activity):"
+    echo "----------------------------------------------------------"
+    printf "%-10s | %-15s | %-10s | %-10s\n" "Country" "Subnets" "Packets" "Bytes"
+    echo "----------------------------------------------------------"
+
+    local sets=$(ipset -n list | grep "^${SET_PREFIX}")
+    
+    if [[ -z "$sets" ]]; then
+        echo "No active geoblock sets found."
+        return
+    fi
+
+    local data_list=""
+    for set in $sets; do
+        local count=$(ipset list "$set" | grep "Number of entries" | cut -d: -f2 | xargs)
+        local country_code=${set#$SET_PREFIX}
+        
+        local stats=$(iptables -L INPUT -n -v -x | grep "match-set $set" | head -n 1)
+        local pkts=$(echo $stats | awk '{print $1}')
+        local bytes=$(echo $stats | awk '{print $2}')
+
+        [[ -z "$pkts" ]] && pkts=0
+        [[ -z "$bytes" ]] && bytes=0
+
+        data_list+="${country_code^^} $count $pkts $bytes\n"
+    done
+
+    echo -e "$data_list" | sed '/^$/d' | sort -k3,3nr | while read -r cc sub pkts bytes; do
+        printf "📍 %-7s | %-15s | %-10s | %-10s\n" "$cc" "$sub" "$pkts" "$bytes"
+    done
+    echo "----------------------------------------------------------"
+}
+
+reset_stats() {
+    echo "🧹 Resetting packet counters for all chains..."
+    iptables -Z INPUT
+    iptables -Z FORWARD
+    if iptables -L DOCKER-USER -n >/dev/null 2>&1; then
+        iptables -Z DOCKER-USER
+    fi
+    echo "✅ Counters reset to zero."
+}
+
+send_ntfy() {
+    echo "Sending statistics to ntfy..."
+    local stats_output=$(show_stats)
+    
+    curl -H "Authorization: Bearer $NTFY_TOKEN" \
+         -H "Title: 🛡️ geoblock Weekly Report from $FROM" \
+         -H "Priority: default" \
+         -d "$stats_output" \
+         "$NTFY_URL"
+    
+    echo "✅ Statistics sent to ntfy."
+}
+
+# --- MAIN LOGIC ---
+
+if [[ "$ACTION" == "help" ]]; then
+    show_help
+    exit 0
+fi
+
+if [[ "$ACTION" == "stats" ]]; then
+    show_stats
+    exit 0
+fi
+
+if [[ "$ACTION" == "reset" ]]; then
+    reset_stats
+    exit 0
+fi
+
+if [[ "$ACTION" == "ntfy" ]]; then
+    send_ntfy
+    exit 0
+fi
+
+if [[ -z "$COUNTRIES_INPUT" ]]; then
+    echo "❌ Error: Please specify at least one country (e.g., cn or cn,ru)."
+    show_help
+    exit 1
+fi
+
+IFS=',' read -ra COUNTRIES <<< "$COUNTRIES_INPUT"
+
+for COUNTRY in "${COUNTRIES[@]}"; do
+    SET_NAME="${SET_PREFIX}${COUNTRY}"
+
+    if [[ "$ACTION" == "ban" ]]; then
+        echo "🌐 Fetching and blocking ${COUNTRY^^}..."
+        IP_DATA=$(curl -s "https://www.ipdeny.com/ipblocks/data/countries/${COUNTRY}.zone")
+        
+        if [[ -z "$IP_DATA" ]]; then
+            echo "❌ Error: No data for ${COUNTRY^^}."
+            continue
+        fi
+
+        {
+            echo "create $SET_NAME hash:net -quiet"
+            echo "flush $SET_NAME"
+            for ip in $IP_DATA; do
+                echo "add $SET_NAME $ip"
+            done
+        } | ipset restore
+
+        iptables -C INPUT -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null || \
+        iptables -I INPUT 1 -m set --match-set "$SET_NAME" src -j DROP
+        
+        iptables -C FORWARD -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null || \
+        iptables -I FORWARD 1 -m set --match-set "$SET_NAME" src -j DROP
+
+        if iptables -L DOCKER-USER -n >/dev/null 2>&1; then
+            iptables -C DOCKER-USER -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null || \
+            iptables -I DOCKER-USER 1 -m set --match-set "$SET_NAME" src -j DROP
+        fi
+
+        echo "✅ ${COUNTRY^^} is now blocked."
+
+    elif [[ "$ACTION" == "unban" ]]; then
+        echo "🔓 Removing block for ${COUNTRY^^}..."
+        iptables -D INPUT -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null
+        iptables -D FORWARD -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null
+        
+        if iptables -L DOCKER-USER -n >/dev/null 2>&1; then
+            iptables -D DOCKER-USER -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null
+        fi
+
+        ipset destroy "$SET_NAME" 2>/dev/null
+        echo "✅ Block for ${COUNTRY^^} removed."
+    fi
+done

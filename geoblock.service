@@ -1,0 +1,15 @@
+[Unit]
+Description=geoblocking Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/geoblock/geoblock.cfg
+ExecStart=/usr/local/bin/geoblock --ban ${GEO_COUNTRIES}
+ExecStartPost=/bin/sh -c 'if [ "$SEND_REPORT" = "yes" ]; then /usr/local/bin/geoblock --ntfy && /usr/local/bin/geoblock --reset; fi'
+
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

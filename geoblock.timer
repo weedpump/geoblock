@@ -1,0 +1,11 @@
+[Unit]
+Description=Weekly Refresh, Report and Reset
+
+[Timer]
+OnCalendar=Sun *-*-* 19:00:00
+Persistent=true
+Environment=SEND_REPORT=yes
+Unit=geoblock.service
+
+[Install]
+WantedBy=timers.target
