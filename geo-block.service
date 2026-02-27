@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/geo-block --ban --country "BR,RU,CN"
+ExecStart=/usr/local/bin/geo-block --ban "BR,RU,CN"
 RemainAfterExit=yes
 
 [Install]
