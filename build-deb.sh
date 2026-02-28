@@ -2,7 +2,7 @@
 
 # --- Configuration ---
 PKG_NAME="geoblock"
-VERSION="${VERSION:-1.0.0}"
+VERSION="${VERSION:-0.0.0-dev}"
 ARCH="all"
 BUILD_ROOT="build"
 BUILD_DIR="${BUILD_ROOT}/${PKG_NAME}_${VERSION}_${ARCH}"
