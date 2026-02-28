@@ -146,16 +146,12 @@ show_stats() {
         local total_pkts=0
         local total_bytes=0
 
-        # Sum up stats from all configured chains
-        for chain in $IPTABLES_CHAINS; do
-            local stats=$(iptables -L "$chain" -n -v -x 2>/dev/null | grep "match-set $set" | head -n 1)
-            if [[ -n "$stats" ]]; then
-                local pkts=$(echo $stats | awk '{print $1}')
-                local bytes=$(echo $stats | awk '{print $2}')
-                total_pkts=$((total_pkts + pkts))
-                total_bytes=$((total_bytes + bytes))
-            fi
-        done
+        # Read stats from GEOBLOCK chain
+        local stats=$(iptables -L GEOBLOCK -n -v -x 2>/dev/null | grep "match-set $set src" | head -n 1)
+        if [[ -n "$stats" ]]; then
+            total_pkts=$(echo "$stats" | awk '{print $1}')
+            total_bytes=$(echo "$stats" | awk '{print $2}')
+        fi
 
         data_list+="${country_code^^} $count $total_pkts $total_bytes\n"
     done
@@ -167,13 +163,11 @@ show_stats() {
 }
 
 reset_stats() {
-    echo "🧹 Resetting packet counters for configured chains..."
-    for chain in $IPTABLES_CHAINS; do
-        if iptables -L "$chain" -n >/dev/null 2>&1; then
-            iptables -Z "$chain"
-            echo "✅ Counters reset for: $chain"
-        fi
-    done
+    echo "🧹 Resetting packet counters for GEOBLOCK chain..."
+    if iptables -L GEOBLOCK -n >/dev/null 2>&1; then
+        iptables -Z GEOBLOCK
+        echo "✅ Counters reset for: GEOBLOCK"
+    fi
 }
 
 send_ntfy() {
@@ -231,6 +225,20 @@ fi
 # Ensure MaxMind data is available for ban action
 if [[ "$ACTION" == "ban" ]]; then
     download_maxmind
+
+    # Ensure custom GEOBLOCK chain exists
+    if ! iptables -L GEOBLOCK -n >/dev/null 2>&1; then
+        echo "🛡️ Creating custom GEOBLOCK iptables chain..."
+        iptables -N GEOBLOCK
+    fi
+
+    # Ensure configured chains jump to GEOBLOCK
+    for chain in $IPTABLES_CHAINS; do
+        if iptables -L "$chain" -n >/dev/null 2>&1; then
+            iptables -C "$chain" -j GEOBLOCK 2>/dev/null || \
+            iptables -I "$chain" 1 -j GEOBLOCK
+        fi
+    done
 fi
 
 # Parse the comma-separated string into an array
@@ -266,13 +274,11 @@ for COUNTRY in "${COUNTRIES[@]}"; do
             done
         } | ipset restore
 
-        # Loop through configured iptables chains
-        for chain in $IPTABLES_CHAINS; do
-            if iptables -L "$chain" -n >/dev/null 2>&1; then
-                iptables -C "$chain" -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null || \
-                iptables -I "$chain" 1 -m set --match-set "$SET_NAME" src -j DROP
-            fi
-        done
+        # Add rule to GEOBLOCK chain
+        if iptables -L GEOBLOCK -n >/dev/null 2>&1; then
+            iptables -C GEOBLOCK -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null || \
+            iptables -A GEOBLOCK -m set --match-set "$SET_NAME" src -j DROP
+        fi
 
         echo "✅ ${COUNTRY^^} is now blocked."
 
@@ -298,12 +304,9 @@ for COUNTRY in "${COUNTRIES[@]}"; do
             
             echo "🔓 Removing block for $COUNTRY_UPPER..."
             
-            # Remove rules from all configured chains
-            for chain in $IPTABLES_CHAINS; do
-                # We check if the rule exists first to avoid multiple echos or loops
-                while iptables -C "$chain" -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null; do
-                    iptables -D "$chain" -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null
-                done
+            # Remove rule from GEOBLOCK chain
+            while iptables -C GEOBLOCK -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null; do
+                iptables -D GEOBLOCK -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null
             done
 
             # 3. Destroy the ipset (only if it exists)
@@ -313,5 +316,20 @@ for COUNTRY in "${COUNTRIES[@]}"; do
             fi
             echo "✅ Block for $COUNTRY_UPPER removed."
         done
+
+        # 4. Cleanup GEOBLOCK chain if empty
+        if iptables -L GEOBLOCK -n >/dev/null 2>&1; then
+            RULES_COUNT=$(iptables -S GEOBLOCK 2>/dev/null | grep -c "\-A GEOBLOCK")
+            if [[ "$RULES_COUNT" -eq 0 ]]; then
+                echo "🧹 GEOBLOCK chain is empty, removing jump rules and chain..."
+                for chain in $IPTABLES_CHAINS; do
+                    while iptables -C "$chain" -j GEOBLOCK 2>/dev/null; do
+                        iptables -D "$chain" -j GEOBLOCK 2>/dev/null
+                    done
+                done
+                iptables -F GEOBLOCK 2>/dev/null
+                iptables -X GEOBLOCK 2>/dev/null
+            fi
+        fi
     fi
 done
