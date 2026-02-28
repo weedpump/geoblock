@@ -1,0 +1,22 @@
+# --- Geoblock Configuration ---
+
+# Default countries (ISO codes, comma-separated)
+GEO_COUNTRIES="BR,RU,CN"
+
+# MaxMind Credentials
+# Get your free account at: https://www.maxmind.com/en/geolite2/signup
+MAXMIND_ACCOUNT_ID="YOUR_ID_HERE"
+MAXMIND_LICENSE_KEY="YOUR_KEY_HERE"
+
+# Storage paths
+MAXMIND_DIR="/var/lib/GeoIP"
+SET_PREFIX="geoblock-"
+
+# Firewall chains to manage (space-separated)
+IPTABLES_CHAINS="INPUT FORWARD DOCKER-USER"
+
+# ntfy Configuration (Optional)
+#NTFY_URL="https://ntfy.sh/your_topic"
+#FROM=$(hostname -s)
+# Token is only needed if your ntfy topic is access-controlled
+#NTFY_TOKEN=""

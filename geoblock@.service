@@ -1,0 +1,20 @@
+[Unit]
+Description=Geoblocking service (Instance: %i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Load configuration for environment variables
+EnvironmentFile=/etc/geoblock/geoblock.cfg
+# Set report variable based on instance name (%i)
+Environment=SEND_REPORT=%i
+# Start ban process
+ExecStart=/usr/local/bin/geoblock --ban
+# Execute reporting and reset only if instance is 'yes'
+ExecStartPost=/bin/bash -c 'if [ "$SEND_REPORT" = "yes" ]; then /usr/local/bin/geoblock --ntfy && /usr/local/bin/geoblock --reset; fi'
+
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

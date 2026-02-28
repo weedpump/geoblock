@@ -1,16 +1,18 @@
 #!/bin/bash
 
-# Configuration
-ACTION="ban" 
-COUNTRIES_INPUT=""
-SET_PREFIX="geoblock-"
+# --- Internal Defaults ---
+ACTION="ban"
+CONFIG_FILE="/etc/geoblock/geoblock.cfg"
 
-# ntfy Configuration
-NTFY_URL="https://ntfy.kneidl-home.de/geoblock"
-NTFY_TOKEN="tk_l0wd36t407vtw785q49wleqxk908x"
-FROM=$(hostname -s)
+# --- Load Configuration ---
+if [[ -f "$CONFIG_FILE" ]]; then
+    source "$CONFIG_FILE"
+else
+    echo "❌ Error: Configuration file $CONFIG_FILE not found."
+    exit 1
+fi
 
-# Parse arguments
+# --- Parse Arguments ---
 while [[ $# -gt 0 ]]; do
   case $1 in
     --ban)   ACTION="ban"; shift ;;
@@ -20,9 +22,39 @@ while [[ $# -gt 0 ]]; do
     --ntfy)  ACTION="ntfy"; shift ;;
     --help|-h) ACTION="help"; shift ;;
     -*)      echo "❌ Error: Unknown parameter $1"; exit 1 ;;
-    *)       COUNTRIES_INPUT="${1,,}"; shift ;;
+    *)       COUNTRIES_ARG="${1,,}"; shift ;;
   esac
 done
+
+# --- Validation ---
+
+# MaxMind Check
+if [[ "$ACTION" == "ban" ]]; then
+    if [[ -z "$MAXMIND_ACCOUNT_ID" || "$MAXMIND_ACCOUNT_ID" == "YOUR_ID_HERE" ]]; then
+        echo "❌ Error: MaxMind credentials not configured in $CONFIG_FILE"
+        echo "Please sign up for a free account and add your ID and Key to enable blocking."
+        exit 1
+    fi
+fi
+
+# ntfy Check
+if [[ "$ACTION" == "ntfy" ]]; then
+    if [[ -z "$NTFY_URL" ]]; then
+        echo "❌ Error: ntfy URL is not defined (check if it is commented out in $CONFIG_FILE)."
+        exit 1
+    fi
+fi
+
+# --- Logical Override ---
+# If countries were provided as argument, use them. 
+# Otherwise, fall back to GEO_COUNTRIES from config.
+COUNTRIES_INPUT="${COUNTRIES_ARG:-$GEO_COUNTRIES}"
+
+# Check if we have any countries to work with at all
+if [[ -z "$COUNTRIES_INPUT" && "$ACTION" =~ ^(ban|unban)$ ]]; then
+    echo "❌ Error: No countries specified in arguments or config."
+    exit 1
+fi
 
 # --- FUNCTIONS ---
 
@@ -36,6 +68,61 @@ show_help() {
     echo "  geoblock --help         -> Shows this help"
     echo ""
     echo "Examples: sudo geoblock cn,ru | sudo geoblock --unban br"
+}
+
+download_maxmind() {
+    local LATEST_DIR=$(ls -1 "$MAXMIND_DIR" 2>/dev/null | grep "GeoLite2-Country-CSV_" | sort -r | head -n 1)
+    local NEED_DOWNLOAD=true
+
+    if [[ -n "$LATEST_DIR" ]]; then
+        # Extract date string (YYYYMMDD) from folder name
+        local FOLDER_DATE="${LATEST_DIR##*_}"
+        
+        # Convert folder date and current date to seconds since epoch for comparison
+        local FOLDER_SEC=$(date -d "$FOLDER_DATE" +%s 2>/dev/null)
+        local CURRENT_SEC=$(date +%s)
+        local DIFF_DAYS=$(( (CURRENT_SEC - FOLDER_SEC) / 86400 ))
+
+        if [[ "$DIFF_DAYS" -lt 7 ]]; then
+            echo "📦 MaxMind data is up to date ($DIFF_DAYS days old)."
+            NEED_DOWNLOAD=false
+        fi
+    fi
+
+    if [[ "$NEED_DOWNLOAD" == "true" ]]; then
+        echo "🌐 Data is outdated or missing. Downloading latest MaxMind data..."
+        
+        local ZIP_FILE="$MAXMIND_DIR/maxmind.zip"
+        mkdir -p "$MAXMIND_DIR"
+
+        if wget -q --user="$MAXMIND_ACCOUNT_ID" --password="$MAXMIND_LICENSE_KEY" -O "$ZIP_FILE" \
+           "https://download.maxmind.com/geoip/databases/GeoLite2-Country-CSV/download?suffix=zip"; then
+            
+            # Remove all old versions to keep it clean
+            rm -rf "${MAXMIND_DIR:?}/GeoLite2-Country-CSV_"*
+
+            unzip -q "$ZIP_FILE" -d "$MAXMIND_DIR"
+            rm -f "$ZIP_FILE"
+            
+            echo "✅ MaxMind data downloaded and extracted."
+        else
+            echo "❌ Error: Could not download MaxMind data."
+            exit 1
+        fi
+    fi
+}
+
+get_geoname_id() {
+    local country_iso="${1^^}"
+    
+    # Locate Geoname ID for the given ISO code in the locations CSV
+    local id=$(awk -F, -v iso="$country_iso" '$5 == iso {print $1}' "$MAXMIND_DIR"/*/GeoLite2-Country-Locations-en.csv | head -n 1)
+    
+    if [[ -z "$id" ]]; then
+        echo "❌ Error: Geoname ID for $country_iso not found." >&2
+        return 1
+    fi
+    echo "$id"
 }
 
 show_stats() {
@@ -56,14 +143,21 @@ show_stats() {
         local count=$(ipset list "$set" | grep "Number of entries" | cut -d: -f2 | xargs)
         local country_code=${set#$SET_PREFIX}
         
-        local stats=$(iptables -L INPUT -n -v -x | grep "match-set $set" | head -n 1)
-        local pkts=$(echo $stats | awk '{print $1}')
-        local bytes=$(echo $stats | awk '{print $2}')
+        local total_pkts=0
+        local total_bytes=0
 
-        [[ -z "$pkts" ]] && pkts=0
-        [[ -z "$bytes" ]] && bytes=0
+        # Sum up stats from all configured chains
+        for chain in $IPTABLES_CHAINS; do
+            local stats=$(iptables -L "$chain" -n -v -x 2>/dev/null | grep "match-set $set" | head -n 1)
+            if [[ -n "$stats" ]]; then
+                local pkts=$(echo $stats | awk '{print $1}')
+                local bytes=$(echo $stats | awk '{print $2}')
+                total_pkts=$((total_pkts + pkts))
+                total_bytes=$((total_bytes + bytes))
+            fi
+        done
 
-        data_list+="${country_code^^} $count $pkts $bytes\n"
+        data_list+="${country_code^^} $count $total_pkts $total_bytes\n"
     done
 
     echo -e "$data_list" | sed '/^$/d' | sort -k3,3nr | while read -r cc sub pkts bytes; do
@@ -73,24 +167,41 @@ show_stats() {
 }
 
 reset_stats() {
-    echo "🧹 Resetting packet counters for all chains..."
-    iptables -Z INPUT
-    iptables -Z FORWARD
-    if iptables -L DOCKER-USER -n >/dev/null 2>&1; then
-        iptables -Z DOCKER-USER
-    fi
-    echo "✅ Counters reset to zero."
+    echo "🧹 Resetting packet counters for configured chains..."
+    for chain in $IPTABLES_CHAINS; do
+        if iptables -L "$chain" -n >/dev/null 2>&1; then
+            iptables -Z "$chain"
+            echo "✅ Counters reset for: $chain"
+        fi
+    done
 }
 
 send_ntfy() {
+    # Check if URL is set
+    if [[ -z "$NTFY_URL" ]]; then
+        echo "⚠️  ntfy URL is not configured. Skipping notification."
+        return 0
+    fi
+
     echo "Sending statistics to ntfy..."
     local stats_output=$(show_stats)
     
-    curl -H "Authorization: Bearer $NTFY_TOKEN" \
-         -H "Title: 🛡️ geoblock Weekly Report from $FROM" \
-         -H "Priority: default" \
-         -d "$stats_output" \
-         "$NTFY_URL"
+    # Fallback for FROM if not set in config
+    local sender="${FROM:-$(hostname -s)}"
+    
+    # Build curl command dynamically based on token availability
+    local curl_args=(
+        -H "Title: 🛡️ geoblock Weekly Report from $sender"
+        -H "Priority: default"
+        -d "$stats_output"
+    )
+
+    # Add Authorization header only if token is present
+    if [[ -n "$NTFY_TOKEN" ]]; then
+        curl_args+=(-H "Authorization: Bearer $NTFY_TOKEN")
+    fi
+
+    curl "${curl_args[@]}" "$NTFY_URL"
     
     echo "✅ Statistics sent to ntfy."
 }
@@ -117,26 +228,36 @@ if [[ "$ACTION" == "ntfy" ]]; then
     exit 0
 fi
 
-if [[ -z "$COUNTRIES_INPUT" ]]; then
-    echo "❌ Error: Please specify at least one country (e.g., cn or cn,ru)."
-    show_help
-    exit 1
+# Ensure MaxMind data is available for ban action
+if [[ "$ACTION" == "ban" ]]; then
+    download_maxmind
 fi
 
+# Parse the comma-separated string into an array
 IFS=',' read -ra COUNTRIES <<< "$COUNTRIES_INPUT"
 
 for COUNTRY in "${COUNTRIES[@]}"; do
+    COUNTRY="${COUNTRY,,}" # Ensure lowercase for consistency
     SET_NAME="${SET_PREFIX}${COUNTRY}"
 
     if [[ "$ACTION" == "ban" ]]; then
-        echo "🌐 Fetching and blocking ${COUNTRY^^}..."
-        IP_DATA=$(curl -s "https://www.ipdeny.com/ipblocks/data/countries/${COUNTRY}.zone")
+        echo "🌐 Processing blocks for ${COUNTRY^^}..."
         
-        if [[ -z "$IP_DATA" ]]; then
-            echo "❌ Error: No data for ${COUNTRY^^}."
+        # Get Geoname ID from MaxMind locations CSV
+        GEONAME_ID=$(get_geoname_id "$COUNTRY")
+        if [[ $? -ne 0 ]]; then
             continue
         fi
 
+        # Extract IPv4 subnets for this ID from MaxMind blocks CSV
+        IP_DATA=$(awk -F, -v id="$GEONAME_ID" '$2 == id || ($2 == "" && $3 == id) {print $1}' "$MAXMIND_DIR"/*/GeoLite2-Country-Blocks-IPv4.csv)
+        
+        if [[ -z "$IP_DATA" ]]; then
+            echo "❌ Error: No IP data found for ${COUNTRY^^}."
+            continue
+        fi
+
+        # Create/Flush ipset and load data
         {
             echo "create $SET_NAME hash:net -quiet"
             echo "flush $SET_NAME"
@@ -145,29 +266,52 @@ for COUNTRY in "${COUNTRIES[@]}"; do
             done
         } | ipset restore
 
-        iptables -C INPUT -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null || \
-        iptables -I INPUT 1 -m set --match-set "$SET_NAME" src -j DROP
-        
-        iptables -C FORWARD -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null || \
-        iptables -I FORWARD 1 -m set --match-set "$SET_NAME" src -j DROP
-
-        if iptables -L DOCKER-USER -n >/dev/null 2>&1; then
-            iptables -C DOCKER-USER -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null || \
-            iptables -I DOCKER-USER 1 -m set --match-set "$SET_NAME" src -j DROP
-        fi
+        # Loop through configured iptables chains
+        for chain in $IPTABLES_CHAINS; do
+            if iptables -L "$chain" -n >/dev/null 2>&1; then
+                iptables -C "$chain" -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null || \
+                iptables -I "$chain" 1 -m set --match-set "$SET_NAME" src -j DROP
+            fi
+        done
 
         echo "✅ ${COUNTRY^^} is now blocked."
 
     elif [[ "$ACTION" == "unban" ]]; then
-        echo "🔓 Removing block for ${COUNTRY^^}..."
-        iptables -D INPUT -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null
-        iptables -D FORWARD -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null
-        
-        if iptables -L DOCKER-USER -n >/dev/null 2>&1; then
-            iptables -D DOCKER-USER -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null
+        # 1. Get countries from argument or auto-discovery
+        if [[ -z "$COUNTRIES_ARG" ]]; then
+            # Get list of active sets, remove prefix, and store as space-separated list
+            COUNTRIES_TO_REMOVE=$(ipset list -n | grep "^$SET_PREFIX" | sed "s/^$SET_PREFIX//g")
+        else
+            # Convert comma-separated input to space-separated
+            COUNTRIES_TO_REMOVE=$(echo "$COUNTRIES_ARG" | tr ',' ' ')
         fi
 
-        ipset destroy "$SET_NAME" 2>/dev/null
-        echo "✅ Block for ${COUNTRY^^} removed."
+        if [[ -z "$COUNTRIES_TO_REMOVE" ]]; then
+            echo "ℹ️  No active geoblock sets found."
+            exit 0
+        fi
+
+        # 2. Iterate over the discovered/provided countries
+        for COUNTRY in $COUNTRIES_TO_REMOVE; do
+            COUNTRY_UPPER="${COUNTRY^^}"
+            SET_NAME="${SET_PREFIX}${COUNTRY,,}"
+            
+            echo "🔓 Removing block for $COUNTRY_UPPER..."
+            
+            # Remove rules from all configured chains
+            for chain in $IPTABLES_CHAINS; do
+                # We check if the rule exists first to avoid multiple echos or loops
+                while iptables -C "$chain" -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null; do
+                    iptables -D "$chain" -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null
+                done
+            done
+
+            # 3. Destroy the ipset (only if it exists)
+            if ipset list "$SET_NAME" >/dev/null 2>&1; then
+                ipset flush "$SET_NAME"
+                ipset destroy "$SET_NAME"
+            fi
+            echo "✅ Block for $COUNTRY_UPPER removed."
+        done
     fi
 done

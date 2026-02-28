@@ -2,10 +2,11 @@
 Description=Weekly Refresh, Report and Reset
 
 [Timer]
+# Schedule execution for every Sunday at 19:00
 OnCalendar=Sun *-*-* 19:00:00
 Persistent=true
-Environment=SEND_REPORT=yes
-Unit=geoblock.service
+# Trigger the service instance with reporting enabled
+Unit=geoblock@yes.service
 
 [Install]
 WantedBy=timers.target
