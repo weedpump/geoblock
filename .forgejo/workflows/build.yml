@@ -1,0 +1,79 @@
+name: Build and Test
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths-ignore:
+      - '**.md'
+  pull_request:
+    branches:
+      - main
+      - master
+
+jobs:
+  test-and-build:
+    runs-on: debian-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          if command -v sudo >/dev/null; then
+            sudo apt-get update && sudo apt-get install -y dpkg-dev shellcheck
+          else
+            apt-get update && apt-get install -y dpkg-dev shellcheck
+          fi
+
+      - name: Bash Syntax Check
+        run: |
+          bash -n geoblock
+          bash -n build-deb.sh
+
+      - name: Shellcheck
+        run: |
+          # Run shellcheck (ignoring some style rules if they are too strict, but catching real errors)
+          shellcheck -S warning geoblock build-deb.sh || echo "Shellcheck found warnings. Please review them."
+
+      - name: Build Debian Package
+        run: |
+          chmod +x build-deb.sh
+          # Use a dummy version for the test build
+          export VERSION="0.0.0-test"
+          ./build-deb.sh
+
+      - name: Verify Package Build
+        run: |
+          if ! ls geoblock_0.0.0-test_all.deb >/dev/null 2>&1; then
+            echo "Error: Debian package was not created!"
+            exit 1
+          fi
+          echo "Package built successfully!"
+
+      - name: Test Install and Purge
+        run: |
+          # Test installation
+          if command -v sudo >/dev/null; then
+            sudo apt-get install -y ./geoblock_0.0.0-test_all.deb
+          else
+            apt-get install -y ./geoblock_0.0.0-test_all.deb
+          fi
+          
+          # Verify files were placed correctly
+          ls -l /usr/local/bin/geoblock
+          ls -l /etc/geoblock/geoblock.cfg.example
+          
+          # Test purge
+          if command -v sudo >/dev/null; then
+            sudo apt-get purge -y geoblock
+          else
+            apt-get purge -y geoblock
+          fi
+          
+          # Verify files were removed
+          if [ -d /etc/geoblock ]; then
+            echo "Error: /etc/geoblock was not removed during purge!"
+            exit 1
+          fi

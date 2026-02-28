@@ -1,0 +1,49 @@
+name: Create Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+jobs:
+  build-and-release:
+    runs-on: debian-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract version
+        id: extract_version
+        run: |
+          # The tag name will be like 'v1.0.0'
+          # Strip the 'v' to get '1.0.0'
+          VERSION=${GITHUB_REF_NAME#v}
+          echo "VERSION=$VERSION" >> $GITHUB_ENV
+          echo "Building package for version $VERSION"
+
+      - name: Install build dependencies
+        run: |
+          # The runner might not have dpkg-deb installed natively
+          if ! command -v dpkg-deb >/dev/null; then
+            if command -v sudo >/dev/null; then
+              sudo apt-get update && sudo apt-get install -y dpkg-dev
+            else
+              apt-get update && apt-get install -y dpkg-dev
+            fi
+          fi
+
+      - name: Build Debian Package
+        run: |
+          chmod +x build-deb.sh
+          # The build-deb.sh script reads the VERSION environment variable (which we modified earlier)
+          ./build-deb.sh
+
+      - name: Create Release and Upload Package
+        uses: softprops/action-gh-release@v2
+        with:
+          files: geoblock_${{ env.VERSION }}_all.deb
+          name: Release ${{ github.ref_name }}
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
