@@ -22,6 +22,7 @@ mkdir -p "${BUILD_DIR}/DEBIAN"
 
 # 3. Copy project files to their target locations
 cp geoblock "${BUILD_DIR}/usr/local/bin/"
+sed -i "s/__VERSION__/${VERSION}/g" "${BUILD_DIR}/usr/local/bin/geoblock"
 chmod 755 "${BUILD_DIR}/usr/local/bin/geoblock"
 
 cp geoblock.cfg.example "${BUILD_DIR}/etc/geoblock/"

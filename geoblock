@@ -22,6 +22,7 @@ while [[ $# -gt 0 ]]; do
     --reset) ACTION="reset"; shift ;;
     --ntfy)  ACTION="ntfy"; shift ;;
     --help|-h) ACTION="help"; shift ;;
+    --version|-v|version) ACTION="version"; shift ;;
     -*)      echo "❌ Error: Unknown parameter $1"; exit 1 ;;
     *)       COUNTRIES_ARG="${1,,}"; shift ;;
   esac
@@ -67,6 +68,7 @@ show_help() {
     echo "  geoblock --reset        -> Resets traffic counters"
     echo "  geoblock --ntfy         -> Sends current stats to ntfy"
     echo "  geoblock --help         -> Shows this help"
+    echo "  geoblock --version      -> Shows the installed version"
     echo ""
     echo "Examples: sudo geoblock cn,ru | sudo geoblock --unban br"
 }
@@ -213,6 +215,11 @@ send_ntfy() {
 
 if [[ "$ACTION" == "help" ]]; then
     show_help
+    exit 0
+fi
+
+if [[ "$ACTION" == "version" ]]; then
+    echo "geoblock version __VERSION__"
     exit 0
 fi
 
