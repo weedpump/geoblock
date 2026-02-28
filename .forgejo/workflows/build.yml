@@ -67,9 +67,9 @@ jobs:
           
           # Test purge
           if command -v sudo >/dev/null; then
-            sudo apt-get purge autoremove -y geoblock
+            sudo apt-get --purge autoremove geoblock -y
           else
-            apt-get purge autoremove -y geoblock
+            apt-get --purge autoremove geoblock -y
           fi
           
           # Verify files were removed
