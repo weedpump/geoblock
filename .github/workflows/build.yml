@@ -18,6 +18,8 @@ jobs:
   test-and-build:
     if: github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
