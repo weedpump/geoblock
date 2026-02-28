@@ -90,7 +90,7 @@ jobs:
 
       - name: Create Release and Upload Package
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: actions/action-gh-release@v2
         with:
           files: ${{ env.DEB_FILE }}
           name: Release ${{ github.ref_name }}
