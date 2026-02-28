@@ -6,6 +6,7 @@ CONFIG_FILE="/etc/geoblock/geoblock.cfg"
 
 # --- Load Configuration ---
 if [[ -f "$CONFIG_FILE" ]]; then
+    # shellcheck source=/dev/null
     source "$CONFIG_FILE"
 else
     echo "❌ Error: Configuration file $CONFIG_FILE not found."
@@ -71,7 +72,8 @@ show_help() {
 }
 
 download_maxmind() {
-    local LATEST_DIR=$(ls -1 "$MAXMIND_DIR" 2>/dev/null | grep "GeoLite2-Country-CSV_" | sort -r | head -n 1)
+    local LATEST_DIR
+    LATEST_DIR=$(find "$MAXMIND_DIR" -maxdepth 1 -type d -name "GeoLite2-Country-CSV_*" 2>/dev/null | sort -r | head -n 1)
     local NEED_DOWNLOAD=true
 
     if [[ -n "$LATEST_DIR" ]]; then
@@ -79,8 +81,10 @@ download_maxmind() {
         local FOLDER_DATE="${LATEST_DIR##*_}"
         
         # Convert folder date and current date to seconds since epoch for comparison
-        local FOLDER_SEC=$(date -d "$FOLDER_DATE" +%s 2>/dev/null)
-        local CURRENT_SEC=$(date +%s)
+        local FOLDER_SEC
+        FOLDER_SEC=$(date -d "$FOLDER_DATE" +%s 2>/dev/null)
+        local CURRENT_SEC
+        CURRENT_SEC=$(date +%s)
         local DIFF_DAYS=$(( (CURRENT_SEC - FOLDER_SEC) / 86400 ))
 
         if [[ "$DIFF_DAYS" -lt 7 ]]; then
@@ -116,7 +120,8 @@ get_geoname_id() {
     local country_iso="${1^^}"
     
     # Locate Geoname ID for the given ISO code in the locations CSV
-    local id=$(awk -F, -v iso="$country_iso" '$5 == iso {print $1}' "$MAXMIND_DIR"/*/GeoLite2-Country-Locations-en.csv | head -n 1)
+    local id
+    id=$(awk -F, -v iso="$country_iso" '$5 == iso {print $1}' "$MAXMIND_DIR"/*/GeoLite2-Country-Locations-en.csv | head -n 1)
     
     if [[ -z "$id" ]]; then
         echo "❌ Error: Geoname ID for $country_iso not found." >&2
@@ -131,7 +136,8 @@ show_stats() {
     printf "%-10s | %-15s | %-10s | %-10s\n" "Country" "Subnets" "Packets" "Bytes"
     echo "----------------------------------------------------------"
 
-    local sets=$(ipset -n list | grep "^${SET_PREFIX}")
+    local sets
+    sets=$(ipset -n list | grep "^${SET_PREFIX}")
     
     if [[ -z "$sets" ]]; then
         echo "No active geoblock sets found."
@@ -140,14 +146,16 @@ show_stats() {
 
     local data_list=""
     for set in $sets; do
-        local count=$(ipset list "$set" | grep "Number of entries" | cut -d: -f2 | xargs)
+        local count
+        count=$(ipset list "$set" | grep "Number of entries" | cut -d: -f2 | xargs)
         local country_code=${set#$SET_PREFIX}
         
         local total_pkts=0
         local total_bytes=0
 
         # Read stats from GEOBLOCK chain
-        local stats=$(iptables -L GEOBLOCK -n -v -x 2>/dev/null | grep "match-set $set src" | head -n 1)
+        local stats
+        stats=$(iptables -L GEOBLOCK -n -v -x 2>/dev/null | grep "match-set $set src" | head -n 1)
         if [[ -n "$stats" ]]; then
             total_pkts=$(echo "$stats" | awk '{print $1}')
             total_bytes=$(echo "$stats" | awk '{print $2}')
@@ -178,7 +186,8 @@ send_ntfy() {
     fi
 
     echo "Sending statistics to ntfy..."
-    local stats_output=$(show_stats)
+    local stats_output
+    stats_output=$(show_stats)
     
     # Fallback for FROM if not set in config
     local sender="${FROM:-$(hostname -s)}"
@@ -298,9 +307,9 @@ for COUNTRY in "${COUNTRIES[@]}"; do
         fi
 
         # 2. Iterate over the discovered/provided countries
-        for COUNTRY in $COUNTRIES_TO_REMOVE; do
-            COUNTRY_UPPER="${COUNTRY^^}"
-            SET_NAME="${SET_PREFIX}${COUNTRY,,}"
+        for RM_COUNTRY in $COUNTRIES_TO_REMOVE; do
+            COUNTRY_UPPER="${RM_COUNTRY^^}"
+            SET_NAME="${SET_PREFIX}${RM_COUNTRY,,}"
             
             echo "🔓 Removing block for $COUNTRY_UPPER..."
             
@@ -331,5 +340,8 @@ for COUNTRY in "${COUNTRIES[@]}"; do
                 iptables -X GEOBLOCK 2>/dev/null
             fi
         fi
+        
+        # Stop processing the outer loop, as unban handles all countries in one pass
+        break
     fi
 done
