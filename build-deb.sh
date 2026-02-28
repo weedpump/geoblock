@@ -46,9 +46,9 @@ Version: ${VERSION}
 Architecture: ${ARCH}
 Maintainer: Tobias Kneidl <tobias@kneidl-home.de>
 Depends: bash, wget, unzip, ipset, iptables, coreutils, curl, gawk, sed, grep
-Description: Geoblocking tool using ipset and iptables
- Downloads MaxMind GeoLite2 country data, creates ipsets, and manages
- iptables rules via a custom GEOBLOCK chain to block traffic from specific countries.
+Description: Geoblocking tool using ipset, iptables, and ip6tables
+ Downloads MaxMind GeoLite2 country data, creates dual-stack ipsets (IPv4/IPv6),
+ and manages firewall rules via a custom GEOBLOCK chain to block traffic from specific countries.
 EOF
 
 # 5. Create DEBIAN/postinst (Runs AFTER the files are copied)

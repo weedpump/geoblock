@@ -134,9 +134,9 @@ get_geoname_id() {
 
 show_stats() {
     echo "📊 geoblock Statistics (Sorted by Activity):"
-    echo "----------------------------------------------------------"
-    printf "%-10s | %-15s | %-10s | %-10s\n" "Country" "Subnets" "Packets" "Bytes"
-    echo "----------------------------------------------------------"
+    echo "------------------------------------------------------------------------------------"
+    printf "%-10s | %-15s | %-20s | %-20s\n" "Country" "Subnets (v4/v6)" "Packets (v4/v6)" "Bytes (v4/v6)"
+    echo "------------------------------------------------------------------------------------"
 
     local sets
     sets=$(ipset -n list | grep "^${SET_PREFIX}")
@@ -146,37 +146,73 @@ show_stats() {
         return
     fi
 
-    local data_list=""
-    for set in $sets; do
-        local count
-        count=$(ipset list "$set" | grep "Number of entries" | cut -d: -f2 | xargs)
-        local country_code=${set#$SET_PREFIX}
-        
-        local total_pkts=0
-        local total_bytes=0
+    # Extract unique country codes, stripping prefix and '6_'
+    local countries
+    countries=$(echo "$sets" | sed -e "s/^${SET_PREFIX}//g" -e "s/^6_//g" | sort -u)
 
-        # Read stats from GEOBLOCK chain
-        local stats
-        stats=$(iptables -L GEOBLOCK -n -v -x 2>/dev/null | grep "match-set $set src" | head -n 1)
-        if [[ -n "$stats" ]]; then
-            total_pkts=$(echo "$stats" | awk '{print $1}')
-            total_bytes=$(echo "$stats" | awk '{print $2}')
+    local data_list=""
+    for country in $countries; do
+        local count_v4=0
+        local count_v6=0
+        local pkts_v4=0
+        local pkts_v6=0
+        local bytes_v4=0
+        local bytes_v6=0
+
+        local set_v4="${SET_PREFIX}${country}"
+        local set_v6="${SET_PREFIX}6_${country}"
+
+        # --- IPv4 Stats ---
+        if echo "$sets" | grep -q "^${set_v4}$"; then
+            local count
+            count=$(ipset list "$set_v4" | grep "Number of entries" | cut -d: -f2 | xargs)
+            count_v4=${count:-0}
+            
+            local stats_v4
+            stats_v4=$(iptables -L GEOBLOCK -n -v -x 2>/dev/null | grep "match-set $set_v4 src" | head -n 1)
+            if [[ -n "$stats_v4" ]]; then
+                pkts_v4=$(echo "$stats_v4" | awk '{print $1}')
+                bytes_v4=$(echo "$stats_v4" | awk '{print $2}')
+            fi
         fi
 
-        data_list+="${country_code^^} $count $total_pkts $total_bytes\n"
+        # --- IPv6 Stats ---
+        if echo "$sets" | grep -q "^${set_v6}$"; then
+            local count
+            count=$(ipset list "$set_v6" | grep "Number of entries" | cut -d: -f2 | xargs)
+            count_v6=${count:-0}
+            
+            local stats_v6
+            stats_v6=$(ip6tables -L GEOBLOCK -n -v -x 2>/dev/null | grep "match-set $set_v6 src" | head -n 1)
+            if [[ -n "$stats_v6" ]]; then
+                pkts_v6=$(echo "$stats_v6" | awk '{print $1}')
+                bytes_v6=$(echo "$stats_v6" | awk '{print $2}')
+            fi
+        fi
+        
+        # Calculate total packets for sorting
+        local total_pkts=$((pkts_v4 + pkts_v6))
+
+        # We add total_pkts at the end of the line (hidden field) so 'sort -k5,5nr' can use it
+        data_list+="${country^^} ${count_v4}/${count_v6} ${pkts_v4}/${pkts_v6} ${bytes_v4}/${bytes_v6} $total_pkts\n"
     done
 
-    echo -e "$data_list" | sed '/^$/d' | sort -k3,3nr | while read -r cc sub pkts bytes; do
-        printf "📍 %-7s | %-15s | %-10s | %-10s\n" "$cc" "$sub" "$pkts" "$bytes"
+    # Sort by the hidden 5th column (total packets) descending, then read only the first 4 columns to print
+    echo -e "$data_list" | sed '/^$/d' | sort -k5,5nr | while read -r cc sub pkts bytes total; do
+        printf "📍 %-7s | %-15s | %-20s | %-20s\n" "$cc" "$sub" "$pkts" "$bytes"
     done
-    echo "----------------------------------------------------------"
+    echo "------------------------------------------------------------------------------------"
 }
 
 reset_stats() {
     echo "🧹 Resetting packet counters for GEOBLOCK chain..."
     if iptables -L GEOBLOCK -n >/dev/null 2>&1; then
         iptables -Z GEOBLOCK
-        echo "✅ Counters reset for: GEOBLOCK"
+        echo "✅ Counters reset for: GEOBLOCK (IPv4)"
+    fi
+    if ip6tables -L GEOBLOCK -n >/dev/null 2>&1; then
+        ip6tables -Z GEOBLOCK
+        echo "✅ Counters reset for: GEOBLOCK (IPv6)"
     fi
 }
 
@@ -242,10 +278,16 @@ fi
 if [[ "$ACTION" == "ban" ]]; then
     download_maxmind
 
-    # Ensure custom GEOBLOCK chain exists
+    # Ensure custom GEOBLOCK chain exists for IPv4
     if ! iptables -L GEOBLOCK -n >/dev/null 2>&1; then
-        echo "🛡️ Creating custom GEOBLOCK iptables chain..."
+        echo "🛡️ Creating custom GEOBLOCK iptables chain (IPv4)..."
         iptables -N GEOBLOCK
+    fi
+
+    # Ensure custom GEOBLOCK chain exists for IPv6
+    if ! ip6tables -L GEOBLOCK -n >/dev/null 2>&1; then
+        echo "🛡️ Creating custom GEOBLOCK ip6tables chain (IPv6)..."
+        ip6tables -N GEOBLOCK
     fi
 
     # Ensure configured chains jump to GEOBLOCK
@@ -253,6 +295,10 @@ if [[ "$ACTION" == "ban" ]]; then
         if iptables -L "$chain" -n >/dev/null 2>&1; then
             iptables -C "$chain" -j GEOBLOCK 2>/dev/null || \
             iptables -I "$chain" 1 -j GEOBLOCK
+        fi
+        if ip6tables -L "$chain" -n >/dev/null 2>&1; then
+            ip6tables -C "$chain" -j GEOBLOCK 2>/dev/null || \
+            ip6tables -I "$chain" 1 -j GEOBLOCK
         fi
     done
 fi
@@ -263,6 +309,7 @@ IFS=',' read -ra COUNTRIES <<< "$COUNTRIES_INPUT"
 for COUNTRY in "${COUNTRIES[@]}"; do
     COUNTRY="${COUNTRY,,}" # Ensure lowercase for consistency
     SET_NAME="${SET_PREFIX}${COUNTRY}"
+    SET_NAME_V6="${SET_PREFIX}6_${COUNTRY}"
 
     if [[ "$ACTION" == "ban" ]]; then
         echo "🌐 Processing blocks for ${COUNTRY^^}..."
@@ -274,35 +321,60 @@ for COUNTRY in "${COUNTRIES[@]}"; do
         fi
 
         # Extract IPv4 subnets for this ID from MaxMind blocks CSV
-        IP_DATA=$(awk -F, -v id="$GEONAME_ID" '$2 == id || ($2 == "" && $3 == id) {print $1}' "$MAXMIND_DIR"/*/GeoLite2-Country-Blocks-IPv4.csv)
+        IP_DATA_V4=$(awk -F, -v id="$GEONAME_ID" '$2 == id || ($2 == "" && $3 == id) {print $1}' "$MAXMIND_DIR"/*/GeoLite2-Country-Blocks-IPv4.csv 2>/dev/null)
         
-        if [[ -z "$IP_DATA" ]]; then
+        # Extract IPv6 subnets for this ID from MaxMind blocks CSV
+        IP_DATA_V6=$(awk -F, -v id="$GEONAME_ID" '$2 == id || ($2 == "" && $3 == id) {print $1}' "$MAXMIND_DIR"/*/GeoLite2-Country-Blocks-IPv6.csv 2>/dev/null)
+
+        if [[ -z "$IP_DATA_V4" && -z "$IP_DATA_V6" ]]; then
             echo "❌ Error: No IP data found for ${COUNTRY^^}."
             continue
         fi
 
-        # Create/Flush ipset and load data
-        {
-            echo "create $SET_NAME hash:net -quiet"
-            echo "flush $SET_NAME"
-            for ip in $IP_DATA; do
-                echo "add $SET_NAME $ip"
-            done
-        } | ipset restore
+        # --- IPv4 Processing ---
+        if [[ -n "$IP_DATA_V4" ]]; then
+            # Create/Flush ipset and load data
+            {
+                echo "create $SET_NAME hash:net -quiet"
+                echo "flush $SET_NAME"
+                for ip in $IP_DATA_V4; do
+                    echo "add $SET_NAME $ip"
+                done
+            } | ipset restore
 
-        # Add rule to GEOBLOCK chain
-        if iptables -L GEOBLOCK -n >/dev/null 2>&1; then
-            iptables -C GEOBLOCK -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null || \
-            iptables -A GEOBLOCK -m set --match-set "$SET_NAME" src -j DROP
+            # Add rule to GEOBLOCK chain
+            if iptables -L GEOBLOCK -n >/dev/null 2>&1; then
+                iptables -C GEOBLOCK -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null || \
+                iptables -A GEOBLOCK -m set --match-set "$SET_NAME" src -j DROP
+            fi
         fi
 
-        echo "✅ ${COUNTRY^^} is now blocked."
+        # --- IPv6 Processing ---
+        if [[ -n "$IP_DATA_V6" ]]; then
+            # Create/Flush ipset and load data (family inet6)
+            {
+                echo "create $SET_NAME_V6 hash:net family inet6 -quiet"
+                echo "flush $SET_NAME_V6"
+                for ip in $IP_DATA_V6; do
+                    echo "add $SET_NAME_V6 $ip"
+                done
+            } | ipset restore
+
+            # Add rule to GEOBLOCK chain
+            if ip6tables -L GEOBLOCK -n >/dev/null 2>&1; then
+                ip6tables -C GEOBLOCK -m set --match-set "$SET_NAME_V6" src -j DROP 2>/dev/null || \
+                ip6tables -A GEOBLOCK -m set --match-set "$SET_NAME_V6" src -j DROP
+            fi
+        fi
+
+        echo "✅ ${COUNTRY^^} is now blocked (IPv4 & IPv6)."
 
     elif [[ "$ACTION" == "unban" ]]; then
         # 1. Get countries from argument or auto-discovery
         if [[ -z "$COUNTRIES_ARG" ]]; then
-            # Get list of active sets, remove prefix, and store as space-separated list
-            COUNTRIES_TO_REMOVE=$(ipset list -n | grep "^$SET_PREFIX" | sed "s/^$SET_PREFIX//g")
+            # Get list of active sets, remove prefix, and store as space-separated list.
+            # We also strip the '6_' prefix from IPv6 sets to just get the country code.
+            COUNTRIES_TO_REMOVE=$(ipset list -n | grep "^$SET_PREFIX" | sed -e "s/^$SET_PREFIX//g" -e "s/^6_//g" | sort -u)
         else
             # Convert comma-separated input to space-separated
             COUNTRIES_TO_REMOVE=$(echo "$COUNTRIES_ARG" | tr ',' ' ')
@@ -317,9 +389,11 @@ for COUNTRY in "${COUNTRIES[@]}"; do
         for RM_COUNTRY in $COUNTRIES_TO_REMOVE; do
             COUNTRY_UPPER="${RM_COUNTRY^^}"
             SET_NAME="${SET_PREFIX}${RM_COUNTRY,,}"
+            SET_NAME_V6="${SET_PREFIX}6_${RM_COUNTRY,,}"
             
             echo "🔓 Removing block for $COUNTRY_UPPER..."
             
+            # --- IPv4 ---
             # Remove rule from GEOBLOCK chain
             while iptables -C GEOBLOCK -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null; do
                 iptables -D GEOBLOCK -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null
@@ -330,14 +404,26 @@ for COUNTRY in "${COUNTRIES[@]}"; do
                 ipset flush "$SET_NAME"
                 ipset destroy "$SET_NAME"
             fi
-            echo "✅ Block for $COUNTRY_UPPER removed."
+
+            # --- IPv6 ---
+            # Remove rule from GEOBLOCK chain
+            while ip6tables -C GEOBLOCK -m set --match-set "$SET_NAME_V6" src -j DROP 2>/dev/null; do
+                ip6tables -D GEOBLOCK -m set --match-set "$SET_NAME_V6" src -j DROP 2>/dev/null
+            done
+
+            if ipset list "$SET_NAME_V6" >/dev/null 2>&1; then
+                ipset flush "$SET_NAME_V6"
+                ipset destroy "$SET_NAME_V6"
+            fi
+
+            echo "✅ Block for $COUNTRY_UPPER removed (IPv4 & IPv6)."
         done
 
         # 4. Cleanup GEOBLOCK chain if empty
         if iptables -L GEOBLOCK -n >/dev/null 2>&1; then
             RULES_COUNT=$(iptables -S GEOBLOCK 2>/dev/null | grep -c "\-A GEOBLOCK")
             if [[ "$RULES_COUNT" -eq 0 ]]; then
-                echo "🧹 GEOBLOCK chain is empty, removing jump rules and chain..."
+                echo "🧹 GEOBLOCK chain is empty, removing jump rules and chain (IPv4)..."
                 for chain in $IPTABLES_CHAINS; do
                     while iptables -C "$chain" -j GEOBLOCK 2>/dev/null; do
                         iptables -D "$chain" -j GEOBLOCK 2>/dev/null
@@ -345,6 +431,20 @@ for COUNTRY in "${COUNTRIES[@]}"; do
                 done
                 iptables -F GEOBLOCK 2>/dev/null
                 iptables -X GEOBLOCK 2>/dev/null
+            fi
+        fi
+
+        if ip6tables -L GEOBLOCK -n >/dev/null 2>&1; then
+            RULES_COUNT_V6=$(ip6tables -S GEOBLOCK 2>/dev/null | grep -c "\-A GEOBLOCK")
+            if [[ "$RULES_COUNT_V6" -eq 0 ]]; then
+                echo "🧹 GEOBLOCK chain is empty, removing jump rules and chain (IPv6)..."
+                for chain in $IPTABLES_CHAINS; do
+                    while ip6tables -C "$chain" -j GEOBLOCK 2>/dev/null; do
+                        ip6tables -D "$chain" -j GEOBLOCK 2>/dev/null
+                    done
+                done
+                ip6tables -F GEOBLOCK 2>/dev/null
+                ip6tables -X GEOBLOCK 2>/dev/null
             fi
         fi
         
