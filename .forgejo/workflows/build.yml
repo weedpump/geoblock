@@ -38,7 +38,7 @@ jobs:
       - name: Shellcheck
         run: |
           # Run shellcheck (ignoring some style rules if they are too strict, but catching real errors)
-          shellcheck -S warning geoblock build-deb.sh || echo "Shellcheck found warnings. Please review them."
+          shellcheck -S warning geoblock build-deb.sh
 
       - name: Build Debian Package
         run: |
