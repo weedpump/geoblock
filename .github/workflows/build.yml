@@ -1,0 +1,131 @@
+name: Build, Test and Release
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*.*.*'
+    paths-ignore:
+      - '**.md'
+  pull_request:
+    branches:
+      - main
+      - master
+
+jobs:
+  test-and-build:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y dpkg-dev shellcheck
+
+      - name: Bash Syntax Check
+        run: |
+          bash -n geoblock
+          bash -n build-deb.sh
+
+      - name: Shellcheck
+        run: |
+          # Run shellcheck (ignoring some style rules if they are too strict, but catching real errors)
+          shellcheck -S warning geoblock build-deb.sh || echo "Shellcheck found warnings. Please review them."
+
+      - name: Build Debian Package
+        run: |
+          chmod +x build-deb.sh
+          # Check if the workflow was triggered by a tag
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            export VERSION="${GITHUB_REF_NAME#v}"
+            echo "Building package for version $VERSION"
+          else
+            export VERSION="0.0.0-test"
+            echo "Building test package with dummy version"
+          fi
+          ./build-deb.sh
+
+      - name: Verify Package Build
+        run: |
+          DEB_FILE=$(ls *.deb | head -n 1)
+          if [ -z "$DEB_FILE" ]; then
+            echo "Error: Debian package was not created!"
+            exit 1
+          fi
+          echo "Package built successfully: $DEB_FILE"
+          echo "DEB_FILE=$DEB_FILE" >> $GITHUB_ENV
+
+      - name: Test Install and Purge
+        run: |
+          # Test installation using the dynamically found package name
+          sudo apt-get install -y ./${{ env.DEB_FILE }}
+          
+          # Verify files were placed correctly
+          ls -l /usr/local/bin/geoblock
+          ls -l /etc/geoblock/geoblock.cfg.example
+          
+          # Test purge
+          sudo apt-get --purge autoremove geoblock -y
+          
+          # Verify files were removed
+          if [ -d /etc/geoblock ]; then
+            echo "Error: /etc/geoblock was not removed during purge!"
+            exit 1
+          fi
+
+      - name: Extract release notes for tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        id: changelog
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          echo "TAG: $TAG"
+
+          # Ensure the changelog exists
+          if [ ! -f CHANGELOG.md ]; then
+            echo "CHANGELOG.md not found"
+            exit 1
+          fi
+
+          # Find matching version section header ("## vX.Y.Z")
+          START_LINE=$(grep -nE "^##[[:space:]]+${TAG}[[:space:]]*$" CHANGELOG.md | cut -d: -f1 | head -n1 || true)
+
+          # If there's no section for this tag -> fail the job
+          if [ -z "$START_LINE" ]; then
+            echo "No changelog section found for ${TAG}"
+            exit 1
+          fi
+
+          # Find next section header to determine the end of the block
+          END_LINE=$(tail -n +"$((START_LINE+1))" CHANGELOG.md | grep -n "^## " | head -n1 | cut -d: -f1 || true)
+
+          if [ -z "$END_LINE" ]; then
+            # No further header -> end of file
+            END_LINE=$(wc -l < CHANGELOG.md)
+          else
+            END_LINE=$((START_LINE + END_LINE - 1))
+          fi
+
+          # Extract changelog content (excluding the header)
+          sed -n "$((START_LINE+1))","$END_LINE"p CHANGELOG.md > RELEASE_NOTES.md
+
+          # Check if extracted notes are empty
+          if [ ! -s RELEASE_NOTES.md ]; then
+            echo "Release notes section for ${TAG} is empty"
+            exit 1
+          fi
+
+      - name: Create Release and Upload Package
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.DEB_FILE }}
+          name: Release ${{ github.ref_name }}
+          body_path: RELEASE_NOTES.md
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

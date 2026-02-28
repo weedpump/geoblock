@@ -16,6 +16,7 @@ on:
 
 jobs:
   test-and-build:
+    if: github.server_url != 'https://github.com'
     runs-on: debian-latest
     steps:
       - name: Checkout repository
