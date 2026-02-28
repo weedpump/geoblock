@@ -306,149 +306,159 @@ fi
 # Parse the comma-separated string into an array
 IFS=',' read -ra COUNTRIES <<< "$COUNTRIES_INPUT"
 
-for COUNTRY in "${COUNTRIES[@]}"; do
-    COUNTRY="${COUNTRY,,}" # Ensure lowercase for consistency
-    SET_NAME="${SET_PREFIX}${COUNTRY}"
-    SET_NAME_V6="${SET_PREFIX}6_${COUNTRY}"
-
-    if [[ "$ACTION" == "ban" ]]; then
-        echo "🌐 Processing blocks for ${COUNTRY^^}..."
-        
-        # Get Geoname ID from MaxMind locations CSV
+if [[ "$ACTION" == "ban" ]]; then
+    declare -A COUNTRY_TO_ID
+    declare -A ID_TO_COUNTRY
+    VALID_COUNTRIES=()
+    
+    echo "🔍 Resolving Geoname IDs for selected countries..."
+    for COUNTRY in "${COUNTRIES[@]}"; do
+        COUNTRY="${COUNTRY,,}"
         GEONAME_ID=$(get_geoname_id "$COUNTRY")
-        if [[ $? -ne 0 ]]; then
-            continue
+        if [[ $? -eq 0 && -n "$GEONAME_ID" ]]; then
+            COUNTRY_TO_ID["$COUNTRY"]="$GEONAME_ID"
+            ID_TO_COUNTRY["$GEONAME_ID"]="$COUNTRY"
+            VALID_COUNTRIES+=("$COUNTRY")
         fi
+    done
 
-        # Extract IPv4 subnets for this ID from MaxMind blocks CSV
-        IP_DATA_V4=$(awk -F, -v id="$GEONAME_ID" '$2 == id || ($2 == "" && $3 == id) {print $1}' "$MAXMIND_DIR"/*/GeoLite2-Country-Blocks-IPv4.csv 2>/dev/null)
-        
-        # Extract IPv6 subnets for this ID from MaxMind blocks CSV
-        IP_DATA_V6=$(awk -F, -v id="$GEONAME_ID" '$2 == id || ($2 == "" && $3 == id) {print $1}' "$MAXMIND_DIR"/*/GeoLite2-Country-Blocks-IPv6.csv 2>/dev/null)
+    if [[ ${#VALID_COUNTRIES[@]} -eq 0 ]]; then
+        echo "❌ Error: No valid Geoname IDs found for any country."
+        exit 1
+    fi
 
-        if [[ -z "$IP_DATA_V4" && -z "$IP_DATA_V6" ]]; then
-            echo "❌ Error: No IP data found for ${COUNTRY^^}."
-            continue
-        fi
+    # Build awk associative array string for fast lookup
+    AWK_IDS=""
+    for id in "${!ID_TO_COUNTRY[@]}"; do
+        AWK_IDS+="ids[\"$id\"]=\"${ID_TO_COUNTRY[$id]}\"; "
+    done
 
-        # --- IPv4 Processing ---
-        if [[ -n "$IP_DATA_V4" ]]; then
-            # Create/Flush ipset and load data
-            {
-                echo "create $SET_NAME hash:net -quiet"
-                echo "flush $SET_NAME"
-                for ip in $IP_DATA_V4; do
-                    echo "add $SET_NAME $ip"
-                done
-            } | ipset restore
-
-            # Add rule to GEOBLOCK chain
-            if iptables -L GEOBLOCK -n >/dev/null 2>&1; then
-                iptables -C GEOBLOCK -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null || \
-                iptables -A GEOBLOCK -m set --match-set "$SET_NAME" src -j DROP
-            fi
-        fi
-
-        # --- IPv6 Processing ---
-        if [[ -n "$IP_DATA_V6" ]]; then
-            # Create/Flush ipset and load data (family inet6)
-            {
-                echo "create $SET_NAME_V6 hash:net family inet6 -quiet"
-                echo "flush $SET_NAME_V6"
-                for ip in $IP_DATA_V6; do
-                    echo "add $SET_NAME_V6 $ip"
-                done
-            } | ipset restore
-
-            # Add rule to GEOBLOCK chain
-            if ip6tables -L GEOBLOCK -n >/dev/null 2>&1; then
-                ip6tables -C GEOBLOCK -m set --match-set "$SET_NAME_V6" src -j DROP 2>/dev/null || \
-                ip6tables -A GEOBLOCK -m set --match-set "$SET_NAME_V6" src -j DROP
-            fi
-        fi
-
-        echo "✅ ${COUNTRY^^} is now blocked (IPv4 & IPv6)."
-
-    elif [[ "$ACTION" == "unban" ]]; then
-        # 1. Get countries from argument or auto-discovery
-        if [[ -z "$COUNTRIES_ARG" ]]; then
-            # Get list of active sets, remove prefix, and store as space-separated list.
-            # We also strip the '6_' prefix from IPv6 sets to just get the country code.
-            COUNTRIES_TO_REMOVE=$(ipset list -n | grep "^$SET_PREFIX" | sed -e "s/^$SET_PREFIX//g" -e "s/^6_//g" | sort -u)
-        else
-            # Convert comma-separated input to space-separated
-            COUNTRIES_TO_REMOVE=$(echo "$COUNTRIES_ARG" | tr ',' ' ')
-        fi
-
-        if [[ -z "$COUNTRIES_TO_REMOVE" ]]; then
-            echo "ℹ️  No active geoblock sets found."
-            exit 0
-        fi
-
-        # 2. Iterate over the discovered/provided countries
-        for RM_COUNTRY in $COUNTRIES_TO_REMOVE; do
-            COUNTRY_UPPER="${RM_COUNTRY^^}"
-            SET_NAME="${SET_PREFIX}${RM_COUNTRY,,}"
-            SET_NAME_V6="${SET_PREFIX}6_${RM_COUNTRY,,}"
-            
-            echo "🔓 Removing block for $COUNTRY_UPPER..."
-            
-            # --- IPv4 ---
-            # Remove rule from GEOBLOCK chain
-            while iptables -C GEOBLOCK -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null; do
-                iptables -D GEOBLOCK -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null
-            done
-
-            # 3. Destroy the ipset (only if it exists)
-            if ipset list "$SET_NAME" >/dev/null 2>&1; then
-                ipset flush "$SET_NAME"
-                ipset destroy "$SET_NAME"
-            fi
-
-            # --- IPv6 ---
-            # Remove rule from GEOBLOCK chain
-            while ip6tables -C GEOBLOCK -m set --match-set "$SET_NAME_V6" src -j DROP 2>/dev/null; do
-                ip6tables -D GEOBLOCK -m set --match-set "$SET_NAME_V6" src -j DROP 2>/dev/null
-            done
-
-            if ipset list "$SET_NAME_V6" >/dev/null 2>&1; then
-                ipset flush "$SET_NAME_V6"
-                ipset destroy "$SET_NAME_V6"
-            fi
-
-            echo "✅ Block for $COUNTRY_UPPER removed (IPv4 & IPv6)."
+    # Process IPv4
+    echo "⏳ Extracting and loading IPv4 subnets..."
+    {
+        for COUNTRY in "${VALID_COUNTRIES[@]}"; do
+            echo "create ${SET_PREFIX}${COUNTRY} hash:net maxelem 500000 -quiet"
+            echo "flush ${SET_PREFIX}${COUNTRY}"
         done
+        awk -F, -v prefix="${SET_PREFIX}" 'BEGIN { '"$AWK_IDS"' } NR > 1 {
+            id = $2;
+            if (id == "") id = $3;
+            if (id in ids) {
+                print "add " prefix ids[id] " " $1;
+            }
+        }' "$MAXMIND_DIR"/*/GeoLite2-Country-Blocks-IPv4.csv 2>/dev/null
+    } | ipset -! restore
 
-        # 4. Cleanup GEOBLOCK chain if empty
+    # Process IPv6
+    echo "⏳ Extracting and loading IPv6 subnets..."
+    {
+        for COUNTRY in "${VALID_COUNTRIES[@]}"; do
+            echo "create ${SET_PREFIX}6_${COUNTRY} hash:net family inet6 maxelem 500000 -quiet"
+            echo "flush ${SET_PREFIX}6_${COUNTRY}"
+        done
+        awk -F, -v prefix="${SET_PREFIX}6_" 'BEGIN { '"$AWK_IDS"' } NR > 1 {
+            id = $2;
+            if (id == "") id = $3;
+            if (id in ids) {
+                print "add " prefix ids[id] " " $1;
+            }
+        }' "$MAXMIND_DIR"/*/GeoLite2-Country-Blocks-IPv6.csv 2>/dev/null
+    } | ipset -! restore
+
+    # Add rules to GEOBLOCK chain
+    echo "🛡️  Applying firewall rules..."
+    for COUNTRY in "${VALID_COUNTRIES[@]}"; do
+        SET_NAME="${SET_PREFIX}${COUNTRY}"
+        SET_NAME_V6="${SET_PREFIX}6_${COUNTRY}"
+
         if iptables -L GEOBLOCK -n >/dev/null 2>&1; then
-            RULES_COUNT=$(iptables -S GEOBLOCK 2>/dev/null | grep -c "\-A GEOBLOCK")
-            if [[ "$RULES_COUNT" -eq 0 ]]; then
-                echo "🧹 GEOBLOCK chain is empty, removing jump rules and chain (IPv4)..."
-                for chain in $IPTABLES_CHAINS; do
-                    while iptables -C "$chain" -j GEOBLOCK 2>/dev/null; do
-                        iptables -D "$chain" -j GEOBLOCK 2>/dev/null
-                    done
-                done
-                iptables -F GEOBLOCK 2>/dev/null
-                iptables -X GEOBLOCK 2>/dev/null
-            fi
+            iptables -C GEOBLOCK -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null || \
+            iptables -A GEOBLOCK -m set --match-set "$SET_NAME" src -j DROP
         fi
 
         if ip6tables -L GEOBLOCK -n >/dev/null 2>&1; then
-            RULES_COUNT_V6=$(ip6tables -S GEOBLOCK 2>/dev/null | grep -c "\-A GEOBLOCK")
-            if [[ "$RULES_COUNT_V6" -eq 0 ]]; then
-                echo "🧹 GEOBLOCK chain is empty, removing jump rules and chain (IPv6)..."
-                for chain in $IPTABLES_CHAINS; do
-                    while ip6tables -C "$chain" -j GEOBLOCK 2>/dev/null; do
-                        ip6tables -D "$chain" -j GEOBLOCK 2>/dev/null
-                    done
-                done
-                ip6tables -F GEOBLOCK 2>/dev/null
-                ip6tables -X GEOBLOCK 2>/dev/null
-            fi
+            ip6tables -C GEOBLOCK -m set --match-set "$SET_NAME_V6" src -j DROP 2>/dev/null || \
+            ip6tables -A GEOBLOCK -m set --match-set "$SET_NAME_V6" src -j DROP
         fi
-        
-        # Stop processing the outer loop, as unban handles all countries in one pass
-        break
+        echo "✅ ${COUNTRY^^} is now blocked (IPv4 & IPv6)."
+    done
+
+elif [[ "$ACTION" == "unban" ]]; then
+    # 1. Get countries from argument or auto-discovery
+    if [[ -z "$COUNTRIES_ARG" ]]; then
+        # Get list of active sets, remove prefix, and store as space-separated list.
+        # We also strip the '6_' prefix from IPv6 sets to just get the country code.
+        COUNTRIES_TO_REMOVE=$(ipset list -n | grep "^$SET_PREFIX" | sed -e "s/^$SET_PREFIX//g" -e "s/^6_//g" | sort -u)
+    else
+        # Convert comma-separated input to space-separated
+        COUNTRIES_TO_REMOVE=$(echo "$COUNTRIES_ARG" | tr ',' ' ')
     fi
-done
+
+    if [[ -z "$COUNTRIES_TO_REMOVE" ]]; then
+        echo "ℹ️  No active geoblock sets found."
+        exit 0
+    fi
+
+    # 2. Iterate over the discovered/provided countries
+    for RM_COUNTRY in $COUNTRIES_TO_REMOVE; do
+        COUNTRY_UPPER="${RM_COUNTRY^^}"
+        SET_NAME="${SET_PREFIX}${RM_COUNTRY,,}"
+        SET_NAME_V6="${SET_PREFIX}6_${RM_COUNTRY,,}"
+        
+        echo "🔓 Removing block for $COUNTRY_UPPER..."
+        
+        # --- IPv4 ---
+        # Remove rule from GEOBLOCK chain
+        while iptables -C GEOBLOCK -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null; do
+            iptables -D GEOBLOCK -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null
+        done
+
+        # 3. Destroy the ipset (only if it exists)
+        if ipset list "$SET_NAME" >/dev/null 2>&1; then
+            ipset flush "$SET_NAME"
+            ipset destroy "$SET_NAME"
+        fi
+
+        # --- IPv6 ---
+        # Remove rule from GEOBLOCK chain
+        while ip6tables -C GEOBLOCK -m set --match-set "$SET_NAME_V6" src -j DROP 2>/dev/null; do
+            ip6tables -D GEOBLOCK -m set --match-set "$SET_NAME_V6" src -j DROP 2>/dev/null
+        done
+
+        if ipset list "$SET_NAME_V6" >/dev/null 2>&1; then
+            ipset flush "$SET_NAME_V6"
+            ipset destroy "$SET_NAME_V6"
+        fi
+
+        echo "✅ Block for $COUNTRY_UPPER removed (IPv4 & IPv6)."
+    done
+
+    # 4. Cleanup GEOBLOCK chain if empty
+    if iptables -L GEOBLOCK -n >/dev/null 2>&1; then
+        RULES_COUNT=$(iptables -S GEOBLOCK 2>/dev/null | grep -c "\-A GEOBLOCK")
+        if [[ "$RULES_COUNT" -eq 0 ]]; then
+            echo "🧹 GEOBLOCK chain is empty, removing jump rules and chain (IPv4)..."
+            for chain in $IPTABLES_CHAINS; do
+                while iptables -C "$chain" -j GEOBLOCK 2>/dev/null; do
+                    iptables -D "$chain" -j GEOBLOCK 2>/dev/null
+                done
+            done
+            iptables -F GEOBLOCK 2>/dev/null
+            iptables -X GEOBLOCK 2>/dev/null
+        fi
+    fi
+
+    if ip6tables -L GEOBLOCK -n >/dev/null 2>&1; then
+        RULES_COUNT_V6=$(ip6tables -S GEOBLOCK 2>/dev/null | grep -c "\-A GEOBLOCK")
+        if [[ "$RULES_COUNT_V6" -eq 0 ]]; then
+            echo "🧹 GEOBLOCK chain is empty, removing jump rules and chain (IPv6)..."
+            for chain in $IPTABLES_CHAINS; do
+                while ip6tables -C "$chain" -j GEOBLOCK 2>/dev/null; do
+                    ip6tables -D "$chain" -j GEOBLOCK 2>/dev/null
+                done
+            done
+            ip6tables -F GEOBLOCK 2>/dev/null
+            ip6tables -X GEOBLOCK 2>/dev/null
+        fi
+    fi
+fi

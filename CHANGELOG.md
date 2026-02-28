@@ -7,6 +7,8 @@ All notable changes to this project will be documented in this file.
 - Implemented parallel dual-stack blocking (creates IPv4 and IPv6 `ipsets` per country).
 - Completely overhauled `--stats` to display combined v4/v6 subnets, packets, and bytes per country on a single line.
 - Fixed a stats output formatting bug.
+- Drastically optimized blocking performance by reading the MaxMind CSVs only once instead of per country.
+- Fixed a bug where huge subnets (like the US) were silently truncated by increasing the ipset limit to 500,000.
 
 ## v1.0.1
 - Added License
