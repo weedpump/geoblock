@@ -3,12 +3,12 @@
 All notable changes to this project will be documented in this file.
 
 ## v1.1.0
-- Added comprehensive IPv6 support (`ip6tables`).
-- Implemented parallel dual-stack blocking (creates IPv4 and IPv6 `ipsets` per country).
+- Added comprehensive IPv6 support
 - Completely overhauled `--stats` to display combined v4/v6 subnets, packets, and bytes per country on a single line.
-- Fixed a stats output formatting bug.
 - Drastically optimized blocking performance by reading the MaxMind CSVs only once instead of per country.
 - Fixed a bug where huge subnets (like the US) were silently truncated by increasing the ipset limit to 500,000.
+- Improved statistics display with human-readable byte formatting (KB, MB, GB).
+- Enhanced ntfy notifications with proper Markdown formatting for better readability.
 
 ## v1.0.1
 - Added License

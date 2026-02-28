@@ -135,7 +135,7 @@ get_geoname_id() {
 show_stats() {
     echo "📊 geoblock Statistics (Sorted by Activity):"
     echo "------------------------------------------------------------------------------------"
-    printf "%-10s | %-15s | %-20s | %-20s\n" "Country" "Subnets (v4/v6)" "Packets (v4/v6)" "Bytes (v4/v6)"
+    printf "%-10s | %-15s | %-20s | %-20s\n" "Country" "Subnets (v4/v6)" "Packets (v4/v6)" "Traffic (v4/v6)"
     echo "------------------------------------------------------------------------------------"
 
     local sets
@@ -190,15 +190,42 @@ show_stats() {
             fi
         fi
         
+        # Convert bytes to human readable format
+        local bytes_v4_human bytes_v6_human
+        if [[ $bytes_v4 -eq 0 ]]; then
+            bytes_v4_human="0"
+        elif [[ $bytes_v4 -gt 1073741824 ]]; then
+            bytes_v4_human=$(awk "BEGIN {printf \"%.1f GB\", $bytes_v4/1073741824}")
+        elif [[ $bytes_v4 -gt 1048576 ]]; then
+            bytes_v4_human=$(awk "BEGIN {printf \"%.1f MB\", $bytes_v4/1048576}")
+        elif [[ $bytes_v4 -gt 1024 ]]; then
+            bytes_v4_human=$(awk "BEGIN {printf \"%.1f KB\", $bytes_v4/1024}")
+        else
+            bytes_v4_human="${bytes_v4} B"
+        fi
+        
+        if [[ $bytes_v6 -eq 0 ]]; then
+            bytes_v6_human="0"
+        elif [[ $bytes_v6 -gt 1073741824 ]]; then
+            bytes_v6_human=$(awk "BEGIN {printf \"%.1f GB\", $bytes_v6/1073741824}")
+        elif [[ $bytes_v6 -gt 1048576 ]]; then
+            bytes_v6_human=$(awk "BEGIN {printf \"%.1f MB\", $bytes_v6/1048576}")
+        elif [[ $bytes_v6 -gt 1024 ]]; then
+            bytes_v6_human=$(awk "BEGIN {printf \"%.1f KB\", $bytes_v6/1024}")
+        else
+            bytes_v6_human="${bytes_v6} B"
+        fi
+        
         # Calculate total packets for sorting
         local total_pkts=$((pkts_v4 + pkts_v6))
 
-        # We add total_pkts at the end of the line (hidden field) so 'sort -k5,5nr' can use it
-        data_list+="${country^^} ${count_v4}/${count_v6} ${pkts_v4}/${pkts_v6} ${bytes_v4}/${bytes_v6} $total_pkts\n"
+        # Use pipe delimiter to avoid issues with spaces in byte values
+        # Format: country|subnets|packets|traffic|total_pkts (total_pkts for sorting)
+        data_list+="${country^^}|${count_v4}/${count_v6}|${pkts_v4}/${pkts_v6}|${bytes_v4_human} / ${bytes_v6_human}|$total_pkts\n"
     done
 
-    # Sort by the hidden 5th column (total packets) descending, then read only the first 4 columns to print
-    echo -e "$data_list" | sed '/^$/d' | sort -k5,5nr | while read -r cc sub pkts bytes total; do
+    # Sort by the 5th field (total packets) descending
+    echo -e "$data_list" | sed '/^$/d' | sort -t'|' -k5,5nr | while IFS='|' read -r cc sub pkts bytes _; do
         printf "📍 %-7s | %-15s | %-20s | %-20s\n" "$cc" "$sub" "$pkts" "$bytes"
     done
     echo "------------------------------------------------------------------------------------"
@@ -216,6 +243,99 @@ reset_stats() {
     fi
 }
 
+format_stats_markdown() {
+    local sets
+    sets=$(ipset -n list | grep "^${SET_PREFIX}")
+    
+    if [[ -z "$sets" ]]; then
+        echo "ℹ️ No active geoblock rules found."
+        return
+    fi
+
+    # Extract unique country codes
+    local countries
+    countries=$(echo "$sets" | sed -e "s/^${SET_PREFIX}//g" -e "s/^6_//g" | sort -u)
+
+    # Start building compact markdown output
+    local md_output="**📊 Geoblock Statistics**\n\n"
+    
+    # Collect data for sorting
+    local data_array=()
+    for country in $countries; do
+        local count_v4=0
+        local count_v6=0
+        local pkts_v4=0
+        local pkts_v6=0
+        local bytes_v4=0
+        local bytes_v6=0
+
+        local set_v4="${SET_PREFIX}${country}"
+        local set_v6="${SET_PREFIX}6_${country}"
+
+        # IPv4 Stats
+        if echo "$sets" | grep -q "^${set_v4}$"; then
+            local count
+            count=$(ipset list "$set_v4" | grep "Number of entries" | cut -d: -f2 | xargs)
+            count_v4=${count:-0}
+            
+            local stats_v4
+            stats_v4=$(iptables -L GEOBLOCK -n -v -x 2>/dev/null | grep "match-set $set_v4 src" | head -n 1)
+            if [[ -n "$stats_v4" ]]; then
+                pkts_v4=$(echo "$stats_v4" | awk '{print $1}')
+                bytes_v4=$(echo "$stats_v4" | awk '{print $2}')
+            fi
+        fi
+
+        # IPv6 Stats
+        if echo "$sets" | grep -q "^${set_v6}$"; then
+            local count
+            count=$(ipset list "$set_v6" | grep "Number of entries" | cut -d: -f2 | xargs)
+            count_v6=${count:-0}
+            
+            local stats_v6
+            stats_v6=$(ip6tables -L GEOBLOCK -n -v -x 2>/dev/null | grep "match-set $set_v6 src" | head -n 1)
+            if [[ -n "$stats_v6" ]]; then
+                pkts_v6=$(echo "$stats_v6" | awk '{print $1}')
+                bytes_v6=$(echo "$stats_v6" | awk '{print $2}')
+            fi
+        fi
+        
+        local total_pkts=$((pkts_v4 + pkts_v6))
+        local total_bytes=$((bytes_v4 + bytes_v6))
+        
+        # Convert total bytes to human readable
+        local total_bytes_human
+        if [[ $total_bytes -eq 0 ]]; then
+            total_bytes_human="0"
+        elif [[ $total_bytes -gt 1073741824 ]]; then
+            total_bytes_human=$(awk "BEGIN {printf \"%.1f GB\", $total_bytes/1073741824}")
+        elif [[ $total_bytes -gt 1048576 ]]; then
+            total_bytes_human=$(awk "BEGIN {printf \"%.1f MB\", $total_bytes/1048576}")
+        elif [[ $total_bytes -gt 1024 ]]; then
+            total_bytes_human=$(awk "BEGIN {printf \"%.1f KB\", $total_bytes/1024}")
+        else
+            total_bytes_human="${total_bytes} B"
+        fi
+        
+        # Store as: total_pkts|country|count_v4|count_v6|total_bytes_human
+        data_array+=("$total_pkts|${country^^}|$count_v4|$count_v6|$total_bytes_human")
+    done
+
+    # Sort by total packets (descending) and format output
+    local sorted_data
+    sorted_data=$(printf '%s\n' "${data_array[@]}" | sort -t'|' -k1,1nr)
+    
+    while IFS='|' read -r total_pkts cc count_v4 count_v6 total_bytes_human; do
+        # Only show entries with activity
+        if [[ $total_pkts -gt 0 ]]; then
+            md_output+="📍 **${cc}:** ${total_pkts} packets, ${total_bytes_human}\n"
+            md_output+="Subnets: ${count_v4}/${count_v6} (v4/v6)\n\n"
+        fi
+    done <<< "$sorted_data"
+    
+    echo -e "$md_output"
+}
+
 send_ntfy() {
     # Check if URL is set
     if [[ -z "$NTFY_URL" ]]; then
@@ -225,7 +345,7 @@ send_ntfy() {
 
     echo "Sending statistics to ntfy..."
     local stats_output
-    stats_output=$(show_stats)
+    stats_output=$(format_stats_markdown)
     
     # Fallback for FROM if not set in config
     local sender="${FROM:-$(hostname -s)}"
@@ -234,6 +354,7 @@ send_ntfy() {
     local curl_args=(
         -H "Title: 🛡️ geoblock Weekly Report from $sender"
         -H "Priority: default"
+        -H "Markdown: yes"
         -d "$stats_output"
     )
 
@@ -307,7 +428,6 @@ fi
 IFS=',' read -ra COUNTRIES <<< "$COUNTRIES_INPUT"
 
 if [[ "$ACTION" == "ban" ]]; then
-    declare -A COUNTRY_TO_ID
     declare -A ID_TO_COUNTRY
     VALID_COUNTRIES=()
     
@@ -316,7 +436,6 @@ if [[ "$ACTION" == "ban" ]]; then
         COUNTRY="${COUNTRY,,}"
         GEONAME_ID=$(get_geoname_id "$COUNTRY")
         if [[ $? -eq 0 && -n "$GEONAME_ID" ]]; then
-            COUNTRY_TO_ID["$COUNTRY"]="$GEONAME_ID"
             ID_TO_COUNTRY["$GEONAME_ID"]="$COUNTRY"
             VALID_COUNTRIES+=("$COUNTRY")
         fi
