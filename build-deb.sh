@@ -17,6 +17,7 @@ mkdir -p "$BUILD_DIR"
 mkdir -p "${BUILD_DIR}/usr/local/bin"
 mkdir -p "${BUILD_DIR}/etc/geoblock"
 mkdir -p "${BUILD_DIR}/lib/systemd/system" # Packages usually put systemd units in /lib instead of /etc
+mkdir -p "${BUILD_DIR}/usr/share/doc/${PKG_NAME}"
 mkdir -p "${BUILD_DIR}/DEBIAN"
 
 # 3. Copy project files to their target locations
@@ -29,6 +30,13 @@ chmod 644 "${BUILD_DIR}/etc/geoblock/geoblock.cfg.example"
 cp geoblock@.service "${BUILD_DIR}/lib/systemd/system/"
 cp geoblock.timer "${BUILD_DIR}/lib/systemd/system/"
 chmod 644 "${BUILD_DIR}/lib/systemd/system/geoblock"*
+
+if [ -f "LICENSE.md" ]; then
+    cp LICENSE.md "${BUILD_DIR}/usr/share/doc/${PKG_NAME}/copyright"
+elif [ -f "LICENSE" ]; then
+    cp LICENSE "${BUILD_DIR}/usr/share/doc/${PKG_NAME}/copyright"
+fi
+chmod 644 "${BUILD_DIR}/usr/share/doc/${PKG_NAME}/copyright" 2>/dev/null || true
 
 # 4. Create DEBIAN/control file
 cat <<EOF > "${BUILD_DIR}/DEBIAN/control"

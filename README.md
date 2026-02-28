@@ -109,3 +109,8 @@ To completely remove Geoblock, its configuration, and downloaded data, purge the
 sudo apt purge geoblock
 ```
 This will automatically stop the services, remove the `iptables` rules, flush the `ipset` lists, and delete the configuration and MaxMind data directories.
+
+## License
+
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+
