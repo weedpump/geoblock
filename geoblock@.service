@@ -5,8 +5,6 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-# Load configuration for environment variables
-EnvironmentFile=/etc/geoblock/geoblock.cfg
 # Set report variable based on instance name (%i)
 Environment=SEND_REPORT=%i
 # Start ban process

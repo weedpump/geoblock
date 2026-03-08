@@ -66,6 +66,10 @@ if [ ! -f "$CONFIG_FILE" ]; then
     echo "✅ Default configuration created at $CONFIG_FILE"
 fi
 
+# set permissions and ownership for config file
+chown root:root "$CONFIG_FILE"
+chmod 600 "$CONFIG_FILE"
+
 # Reload systemd to pick up the new units
 systemctl daemon-reload
 
