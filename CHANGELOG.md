@@ -2,6 +2,9 @@
 
 All notable changes to this project will be documented in this file.
 
+## v1.1.1
+- fix permissions and ownership of config file
+
 ## v1.1.0
 - Added comprehensive IPv6 support
 - Completely overhauled `--stats` to display combined v4/v6 subnets, packets, and bytes per country on a single line.
