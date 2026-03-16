@@ -2,6 +2,9 @@
 
 All notable changes to this project will be documented in this file.
 
+## 1.1.2
+- Fix: Remove RemainAfterExit=yes from geoblock@.service to allow recurring timer-triggered execution
+
 ## v1.1.1
 - fix permissions and ownership of config file
 

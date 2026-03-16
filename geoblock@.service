@@ -12,7 +12,5 @@ ExecStart=/usr/local/bin/geoblock --ban
 # Execute reporting and reset only if instance is 'yes'
 ExecStartPost=/bin/bash -c 'if [ "$SEND_REPORT" = "yes" ]; then /usr/local/bin/geoblock --ntfy && /usr/local/bin/geoblock --reset; fi'
 
-RemainAfterExit=yes
-
 [Install]
 WantedBy=multi-user.target
